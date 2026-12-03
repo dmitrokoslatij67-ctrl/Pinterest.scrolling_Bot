@@ -1,26 +1,26 @@
 # Pinterest Scrolling Bot
 
-Telegram-бот, який шукає картинки на Pinterest і дозволяє гортати їх кнопками ⬅️ / ➡️.
+A Telegram bot that searches Pinterest for pictures and lets you browse them with ⬅️ / ➡️ buttons.
 
-## Можливості
-- **Пошук** — напиши будь-який текст або `/search` і тему.
-- **/random** — рандомні картинки: обери одну або декілька тем (або додай свою) і натисни «▶️ Дивитися».
-- Гортання картинок кнопками ⬅️ Назад / Вперед ➡️ в одному повідомленні.
-- Меню команд зліва від поля вводу.
+## Features
+- **Search** — send any text, or use `/search` and type a topic.
+- **/random** — random pictures: pick one or more topics (or add your own) and tap «▶️ Watch».
+- Browse pictures with ⬅️ Back / Next ➡️ buttons inside a single message.
+- Command menu to the left of the input field.
 
-## Запуск
-1. Встанови Python 3.10+.
-2. Встанови залежності:
+## Running
+1. Install Python 3.10+.
+2. Install dependencies:
    ```
    pip install -r requirements.txt
    ```
-3. Отримай токен у [@BotFather](https://t.me/BotFather) і створи файл `.env` (див. `.env.example`):
+3. Get a token from [@BotFather](https://t.me/BotFather) and create a `.env` file (see `.env.example`):
    ```
-   BOT_TOKEN=твій_токен
+   BOT_TOKEN=your_token
    ```
-4. Запусти:
+4. Start the bot:
    ```
    python bot.py
    ```
 
-> ⚠️ Файл `.env` з токеном не потрапляє в репозиторій (`.gitignore`). Ніколи не публікуй свій токен.
+> ⚠️ The `.env` file with your token is excluded from the repository (`.gitignore`). Never publish your token.

@@ -1,4 +1,4 @@
-"""Telegram-бот: шукає картинки на Pinterest і гортає їх кнопками ⬅️ / ➡️."""
+"""Telegram bot: searches Pinterest images and lets you browse them with ⬅️ / ➡️ buttons."""
 import asyncio
 import logging
 import os
@@ -26,25 +26,25 @@ log = logging.getLogger("bot")
 MAX_PINS = 100
 
 
-# Теми для сторінки «Рандомні картинки»: (назва на кнопці, запит на Pinterest)
+# Topics for the "Random pictures" page: (button label, Pinterest query)
 RANDOM_TOPICS = [
-    ("🐱 Котики", "cute cats"),
-    ("🐶 Собаки", "cute dogs"),
-    ("🌸 Природа", "nature aesthetic"),
-    ("🌌 Космос", "space galaxy art"),
-    ("🎌 Аніме", "anime art"),
-    ("🚗 Машини", "cars aesthetic"),
-    ("🍕 Їжа", "food photography"),
-    ("🏙 Міста", "city night aesthetic"),
-    ("🖼 Шпалери", "phone wallpaper aesthetic"),
-    ("😂 Меми", "funny memes"),
-    ("👗 Мода", "outfit inspiration"),
-    ("🎨 Мистецтво", "digital art illustration"),
+    ("🐱 Cats", "cute cats"),
+    ("🐶 Dogs", "cute dogs"),
+    ("🌸 Nature", "nature aesthetic"),
+    ("🌌 Space", "space galaxy art"),
+    ("🎌 Anime", "anime art"),
+    ("🚗 Cars", "cars aesthetic"),
+    ("🍕 Food", "food photography"),
+    ("🏙 Cities", "city night aesthetic"),
+    ("🖼 Wallpapers", "phone wallpaper aesthetic"),
+    ("😂 Memes", "funny memes"),
+    ("👗 Fashion", "outfit inspiration"),
+    ("🎨 Art", "digital art illustration"),
 ]
 
 
 def selected_topics(user_data: dict) -> list[tuple[str, str]]:
-    """Вибрані користувачем теми: готові + свої."""
+    """Topics the user selected: preset + custom."""
     sel = user_data.get("rnd_sel", set())
     topics = [RANDOM_TOPICS[i] for i in sorted(sel)]
     topics += [(f"✏️ {t}", t) for t in user_data.get("rnd_custom", [])]
@@ -53,9 +53,9 @@ def selected_topics(user_data: dict) -> list[tuple[str, str]]:
 
 def topics_text(user_data: dict) -> str:
     chosen = selected_topics(user_data)
-    text = "🎲 Обери одну або декілька тем, потім натисни «▶️ Дивитися»."
+    text = "🎲 Pick one or more topics, then tap «▶️ Watch»."
     if chosen:
-        text += "\n\nВибрано: " + ", ".join(label for label, _ in chosen)
+        text += "\n\nSelected: " + ", ".join(label for label, _ in chosen)
     return text
 
 
@@ -70,16 +70,16 @@ def topics_keyboard(user_data: dict) -> InlineKeyboardMarkup:
             row = []
     if row:
         rows.append(row)
-    # Свої теми — натискання прибирає їх зі списку
+    # Custom topics — tapping removes them from the list
     for i, t in enumerate(user_data.get("rnd_custom", [])):
         rows.append([InlineKeyboardButton(f"✅ ✏️ {t}  ✖️", callback_data=f"rnd:rmc:{i}")])
     rows.append([
-        InlineKeyboardButton("✏️ Своя тема", callback_data="rnd:custom"),
-        InlineKeyboardButton("🎲 Випадкові", callback_data="rnd:any"),
-        InlineKeyboardButton("🧹 Очистити", callback_data="rnd:clear"),
+        InlineKeyboardButton("✏️ Custom topic", callback_data="rnd:custom"),
+        InlineKeyboardButton("🎲 Random", callback_data="rnd:any"),
+        InlineKeyboardButton("🧹 Clear", callback_data="rnd:clear"),
     ])
     count = len(selected_topics(user_data))
-    rows.append([InlineKeyboardButton(f"▶️ Дивитися ({count})", callback_data="rnd:go")])
+    rows.append([InlineKeyboardButton(f"▶️ Watch ({count})", callback_data="rnd:go")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -96,21 +96,21 @@ def caption_for(gallery: dict, idx: int) -> str:
 
 def keyboard(idx: int, total: int, is_random: bool = False) -> InlineKeyboardMarkup:
     rows = [[
-        InlineKeyboardButton("⬅️ Назад", callback_data=f"nav:{(idx - 1) % total}"),
+        InlineKeyboardButton("⬅️ Back", callback_data=f"nav:{(idx - 1) % total}"),
         InlineKeyboardButton(f"{idx + 1}/{total}", callback_data="noop"),
-        InlineKeyboardButton("Вперед ➡️", callback_data=f"nav:{(idx + 1) % total}"),
+        InlineKeyboardButton("Next ➡️", callback_data=f"nav:{(idx + 1) % total}"),
     ]]
     if is_random:
-        rows.append([InlineKeyboardButton("🎲 Змінити теми", callback_data="rnd:menu")])
+        rows.append([InlineKeyboardButton("🎲 Change topics", callback_data="rnd:menu")])
     return InlineKeyboardMarkup(rows)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
-        "Привіт! Напиши, що шукати на Pinterest (наприклад: <b>котики</b>), "
-        "або використай команду /search.\n"
-        "🎲 /random — рандомні картинки: обери одну або декілька тем.\n"
-        "Під картинкою будуть кнопки ⬅️ Назад і Вперед ➡️.",
+        "Hi! Type what to search for on Pinterest (for example: <b>cats</b>), "
+        "or use the /search command.\n"
+        "🎲 /random — random pictures: pick one or more topics.\n"
+        "Under each picture you'll find ⬅️ Back and Next ➡️ buttons.",
         parse_mode="HTML",
     )
 
@@ -132,14 +132,14 @@ async def do_search(
     topics: list[tuple[str, str]],
     is_random: bool = False,
 ) -> None:
-    """topics — список (назва, запит). Картинки з усіх тем зливаються в одну галерею."""
+    """topics is a list of (label, query). Pictures from all topics are merged into one gallery."""
     topics = [(label, query.strip()) for label, query in topics if query.strip()]
     if not topics:
-        await context.bot.send_message(chat_id, "Напиши запит, наприклад: котики")
+        await context.bot.send_message(chat_id, "Type a search query, for example: cats")
         return
     label = ", ".join(l for l, _ in topics)
 
-    status = await context.bot.send_message(chat_id, f"Шукаю «{label[:200]}» на Pinterest… 🔎")
+    status = await context.bot.send_message(chat_id, f"Searching Pinterest for «{label[:200]}»… 🔎")
     per_topic = max(20, MAX_PINS // len(topics))
     results = await asyncio.gather(*(fetch_topic(l, q, per_topic) for l, q in topics))
 
@@ -150,17 +150,17 @@ async def do_search(
             pins.append(p)
 
     if not pins:
-        await status.edit_text("Нічого не знайшов 😔 Спробуй інший запит.")
+        await status.edit_text("Nothing found 😔 Try a different query.")
         return
 
     if is_random:
         random.shuffle(pins)
     if len(topics) == 1:
         for p in pins:
-            p["topic"] = None  # одна тема — показуємо її як назву галереї
+            p["topic"] = None  # single topic — shown as the gallery title
 
     gallery = {"label": label, "pins": pins, "random": is_random}
-    # Перша картинка, яку Telegram зможе завантажити
+    # Send the first picture Telegram manages to load
     for idx in range(len(pins)):
         try:
             msg = await context.bot.send_photo(
@@ -173,21 +173,21 @@ async def do_search(
         except BadRequest as e:
             log.warning("Skip image %s: %s", pins[idx]["image"], e)
     else:
-        await status.edit_text("Не вдалося завантажити жодної картинки 😔")
+        await status.edit_text("Couldn't load any pictures 😔")
         return
 
     await status.delete()
-    # Зберігаємо галерею під id повідомлення, щоб кнопки працювали для кожного пошуку окремо
+    # Store the gallery by message id so buttons work independently for each search
     context.chat_data.setdefault("galleries", {})[msg.message_id] = gallery
 
 
 async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data.pop("await_random_topic", None)
     if not context.args:
-        # Відкриває поле відповіді з підказкою — користувач одразу пише тему
+        # Opens a reply field with a hint so the user can type the topic right away
         await update.message.reply_text(
-            "🔎 Напиши тему, яку шукати на Pinterest:",
-            reply_markup=ForceReply(input_field_placeholder="Наприклад: котики, аніме арт…"),
+            "🔎 Type a topic to search on Pinterest:",
+            reply_markup=ForceReply(input_field_placeholder="For example: cats, anime art…"),
         )
         return
     q = " ".join(context.args)
@@ -208,7 +208,7 @@ async def random_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 async def text_msg(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = update.message.text.strip()
     chat_id = update.effective_chat.id
-    # Якщо перед цим натиснули «✏️ Своя тема» — додаємо тему до вибраних
+    # If "✏️ Custom topic" was tapped before — add this topic to the selection
     if context.user_data.pop("await_random_topic", False):
         custom = context.user_data.setdefault("rnd_custom", [])
         if text and text not in custom:
@@ -247,20 +247,20 @@ async def on_random_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     elif action == "clear":
         sel.clear()
         custom.clear()
-        await q.answer("Вибір очищено")
+        await q.answer("Selection cleared")
         await refresh_menu()
     elif action == "any":
         sel.clear()
         sel.update(random.sample(range(len(RANDOM_TOPICS)), 3))
-        await q.answer("Вибрав 3 випадкові теми 🎲")
+        await q.answer("Picked 3 random topics 🎲")
         await refresh_menu()
     elif action == "custom":
         await q.answer()
         ud["await_random_topic"] = True
         await context.bot.send_message(
             chat_id,
-            "✏️ Напиши свою тему — вона додасться до вибраних:",
-            reply_markup=ForceReply(input_field_placeholder="Наприклад: ведмеді, вінтаж, Японія…"),
+            "✏️ Type your own topic — it will be added to the selection:",
+            reply_markup=ForceReply(input_field_placeholder="For example: bears, vintage, Japan…"),
         )
     elif action == "menu":
         await q.answer()
@@ -268,12 +268,12 @@ async def on_random_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     elif action == "go":
         topics = selected_topics(ud)
         if not topics:
-            await q.answer("Спочатку обери хоча б одну тему 🙂", show_alert=True)
+            await q.answer("Pick at least one topic first 🙂", show_alert=True)
             return
         await q.answer()
         await do_search(chat_id, context, topics, is_random=True)
     else:
-        await q.answer("Ця кнопка застаріла — відкрий /random ще раз", show_alert=True)
+        await q.answer("This button is outdated — open /random again", show_alert=True)
 
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -287,7 +287,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     gallery = context.chat_data.get("galleries", {}).get(q.message.message_id)
     if not gallery:
-        await q.answer("Ця галерея застаріла — зроби новий пошук 🙂", show_alert=True)
+        await q.answer("This gallery has expired — start a new search 🙂", show_alert=True)
         return
 
     total = len(gallery["pins"])
@@ -295,7 +295,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     step = 1 if target == (gallery.get("idx", 0) + 1) % total else -1
     await q.answer()
 
-    # Якщо картинка не вантажиться — пропускаємо її в тому ж напрямку
+    # If a picture won't load, skip it in the same direction
     for _ in range(total):
         try:
             await q.edit_message_media(
@@ -312,12 +312,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def setup_menu(app: Application) -> None:
-    """Кнопка «Меню» зліва від поля вводу зі списком команд."""
+    """The "Menu" button left of the input field with the list of commands."""
     await app.bot.set_my_commands([
-        BotCommand("start", "Почати / як користуватися"),
-        BotCommand("search", "Знайти картинки на Pinterest"),
-        BotCommand("random", "Рандомні картинки за темою"),
-        BotCommand("help", "Допомога"),
+        BotCommand("start", "Start / how to use"),
+        BotCommand("search", "Search pictures on Pinterest"),
+        BotCommand("random", "Random pictures by topic"),
+        BotCommand("help", "Help"),
     ])
     await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
@@ -325,7 +325,7 @@ async def setup_menu(app: Application) -> None:
 def main() -> None:
     token = os.getenv("BOT_TOKEN")
     if not token:
-        raise SystemExit("Не знайдено BOT_TOKEN. Створи файл .env з рядком BOT_TOKEN=твій_токен")
+        raise SystemExit("BOT_TOKEN not found. Create a .env file with the line BOT_TOKEN=your_token")
 
     app = Application.builder().token(token).post_init(setup_menu).build()
     app.add_handler(CommandHandler(["start", "help"], start))
@@ -333,7 +333,7 @@ def main() -> None:
     app.add_handler(CommandHandler("random", random_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_msg))
-    log.info("Бот запущено")
+    log.info("Bot started")
     app.run_polling()
 
 

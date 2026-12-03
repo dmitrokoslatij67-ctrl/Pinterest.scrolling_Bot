@@ -1,4 +1,4 @@
-"""Пошук картинок на Pinterest без офіційного API (через публічний пошуковий ендпоінт)."""
+"""Pinterest image search without the official API (via the public search endpoint)."""
 import json
 
 import aiohttp
@@ -24,7 +24,7 @@ def _best_image(pin: dict) -> str | None:
 
 
 async def search_pins(query: str, limit: int = 50) -> list[dict]:
-    """Повертає список {'image': url, 'link': url_піна, 'title': str}."""
+    """Returns a list of {'image': url, 'link': pin_url, 'title': str}."""
     results: list[dict] = []
     bookmark = None
     async with aiohttp.ClientSession(headers=HEADERS) as session:
@@ -56,7 +56,7 @@ async def search_pins(query: str, limit: int = 50) -> list[dict]:
             if not items or not bookmark or bookmark == "-end-":
                 break
 
-    # прибрати дублікати
+    # remove duplicates
     seen, unique = set(), []
     for r in results:
         if r["image"] not in seen:
