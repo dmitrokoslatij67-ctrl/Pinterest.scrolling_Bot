@@ -1,5 +1,7 @@
 """Pinterest image search without the official API (via the public search endpoint)."""
+import asyncio
 import json
+import time
 
 import aiohttp
 
@@ -23,38 +25,89 @@ def _best_image(pin: dict) -> str | None:
     return None
 
 
+CACHE_TTL = 600  # seconds: identical searches within 10 minutes don't hit Pinterest again
+CACHE_MAX = 500  # max cached queries
+MAX_PAGES = 8
+
+_cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+_in_flight: dict[tuple[str, int], asyncio.Future] = {}
+_session: aiohttp.ClientSession | None = None
+
+
+def _get_session() -> aiohttp.ClientSession:
+    """One shared HTTP session (connection reuse) instead of a new one per search."""
+    global _session
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(headers=HEADERS, timeout=aiohttp.ClientTimeout(total=20))
+    return _session
+
+
 async def search_pins(query: str, limit: int = 50) -> list[dict]:
-    """Returns a list of {'image': url, 'link': pin_url, 'title': str}."""
+    """Returns a list of {'image': url, 'link': pin_url, 'title': str}, cached for CACHE_TTL seconds.
+
+    If the same search is already running, waits for it instead of asking Pinterest twice.
+    """
+    key = (query.strip().lower(), limit)
+    hit = _cache.get(key)
+    if hit and time.monotonic() - hit[0] < CACHE_TTL:
+        return [dict(p) for p in hit[1]]
+
+    if key in _in_flight:
+        pins = await asyncio.shield(_in_flight[key])
+        return [dict(p) for p in pins]
+
+    fut = asyncio.get_running_loop().create_future()
+    _in_flight[key] = fut
+    try:
+        pins = await _fetch_pins(query, limit)
+        if pins:  # don't cache failures
+            if len(_cache) >= CACHE_MAX:
+                for old in sorted(_cache, key=lambda k: _cache[k][0])[: CACHE_MAX // 5]:
+                    del _cache[old]
+            _cache[key] = (time.monotonic(), pins)
+        fut.set_result(pins)
+    except Exception as e:
+        fut.set_exception(e)
+        fut.exception()  # mark as retrieved so asyncio doesn't warn when nobody else waits
+        raise
+    finally:
+        del _in_flight[key]
+    return [dict(p) for p in pins]
+
+
+async def _fetch_pins(query: str, limit: int) -> list[dict]:
     results: list[dict] = []
     bookmark = None
-    async with aiohttp.ClientSession(headers=HEADERS) as session:
-        while len(results) < limit:
-            options = {"query": query, "scope": "pins", "rs": "typed"}
-            if bookmark:
-                options["bookmarks"] = [bookmark]
-            params = {
-                "source_url": f"/search/pins/?q={query}",
-                "data": json.dumps({"options": options, "context": {}}),
-            }
-            async with session.get(SEARCH_URL, params=params) as resp:
-                if resp.status != 200:
-                    break
-                data = await resp.json(content_type=None)
-
-            rr = data.get("resource_response", {})
-            items = (rr.get("data") or {}).get("results") or []
-            for pin in items:
-                img = _best_image(pin)
-                if not img:
-                    continue
-                results.append({
-                    "image": img,
-                    "link": f"https://www.pinterest.com/pin/{pin['id']}/" if str(pin.get("id", "")).isdigit() else None,
-                    "title": (pin.get("grid_title") or pin.get("title") or "").strip(),
-                })
-            bookmark = rr.get("bookmark")
-            if not items or not bookmark or bookmark == "-end-":
+    session = _get_session()
+    for _ in range(MAX_PAGES):
+        if len(results) >= limit:
+            break
+        options = {"query": query, "scope": "pins", "rs": "typed"}
+        if bookmark:
+            options["bookmarks"] = [bookmark]
+        params = {
+            "source_url": f"/search/pins/?q={query}",
+            "data": json.dumps({"options": options, "context": {}}),
+        }
+        async with session.get(SEARCH_URL, params=params) as resp:
+            if resp.status != 200:
                 break
+            data = await resp.json(content_type=None)
+
+        rr = data.get("resource_response", {})
+        items = (rr.get("data") or {}).get("results") or []
+        for pin in items:
+            img = _best_image(pin)
+            if not img:
+                continue
+            results.append({
+                "image": img,
+                "link": f"https://www.pinterest.com/pin/{pin['id']}/" if str(pin.get("id", "")).isdigit() else None,
+                "title": (pin.get("grid_title") or pin.get("title") or "").strip()[:200],
+            })
+        bookmark = rr.get("bookmark")
+        if not items or not bookmark or bookmark == "-end-":
+            break
 
     # remove duplicates
     seen, unique = set(), []

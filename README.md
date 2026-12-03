@@ -7,6 +7,9 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 - **/random** — random pictures: pick one or more topics (or add your own) and tap «▶️ Watch».
 - Browse pictures with ⬅️ Back / Next ➡️ buttons inside a single message.
 - Command menu to the left of the input field.
+- Ready for many users: updates are handled in parallel, Pinterest results are cached for 10 minutes,
+  each user may run at most 5 searches per minute, and galleries are stored in SQLite (`bot.db`),
+  so the ⬅️ / ➡️ buttons keep working after a restart.
 
 ## Running
 1. Install Python 3.10+.
@@ -30,4 +33,12 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 2. Apps → Host something → Telegram bot → GitHub repo → this repository.
 3. Start file: `bot.py`.
 4. Environment variables: add `TELEGRAM_BOT_TOKEN` (or `BOT_TOKEN`) with your token.
-5. Start the app. Every push to `main` redeploys the bot.
+5. Optional: add `DATA_DIR=/data` so the database is kept on FadeHost's persistent disk across redeploys.
+6. Start the app. Every push to `main` redeploys the bot.
+
+## Settings (environment variables)
+| Variable | Default | Meaning |
+|---|---|---|
+| `BOT_TOKEN` / `TELEGRAM_BOT_TOKEN` | — | Token from @BotFather (required) |
+| `DATA_DIR` | bot folder | Where `bot.db` is stored |
+| `SEARCH_LIMIT` | `5` | Max searches per user per minute |

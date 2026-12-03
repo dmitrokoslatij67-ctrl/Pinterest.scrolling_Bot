@@ -3,6 +3,8 @@ import asyncio
 import logging
 import os
 import random
+import time
+from collections import defaultdict, deque
 
 from dotenv import load_dotenv
 from telegram import BotCommand, ForceReply, MenuButtonCommands, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
@@ -16,6 +18,7 @@ from telegram.ext import (
     filters,
 )
 
+import storage
 from pinterest import search_pins
 
 load_dotenv()
@@ -24,6 +27,12 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("bot")
 
 MAX_PINS = 100
+MAX_IMAGE_TRIES = 6  # how many broken pictures in a row to skip before giving up
+
+# Anti-spam: at most SEARCH_LIMIT searches per user within SEARCH_WINDOW seconds
+SEARCH_LIMIT = int(os.getenv("SEARCH_LIMIT", "5"))
+SEARCH_WINDOW = 60
+_search_times: dict[int, deque] = defaultdict(deque)
 
 
 # Topics for the "Random pictures" page: (button label, Pinterest query)
@@ -43,27 +52,37 @@ RANDOM_TOPICS = [
 ]
 
 
-def selected_topics(user_data: dict) -> list[tuple[str, str]]:
+def seconds_until_allowed(user_id: int) -> int:
+    """0 if the user may search now, otherwise how many seconds to wait. Records the search."""
+    now = time.monotonic()
+    times = _search_times[user_id]
+    while times and now - times[0] > SEARCH_WINDOW:
+        times.popleft()
+    if len(times) >= SEARCH_LIMIT:
+        return int(SEARCH_WINDOW - (now - times[0])) + 1
+    times.append(now)
+    return 0
+
+
+def selected_topics(state: dict) -> list[tuple[str, str]]:
     """Topics the user selected: preset + custom."""
-    sel = user_data.get("rnd_sel", set())
-    topics = [RANDOM_TOPICS[i] for i in sorted(sel)]
-    topics += [(f"✏️ {t}", t) for t in user_data.get("rnd_custom", [])]
+    topics = [RANDOM_TOPICS[i] for i in sorted(state["sel"]) if 0 <= i < len(RANDOM_TOPICS)]
+    topics += [(f"✏️ {t}", t) for t in state["custom"]]
     return topics
 
 
-def topics_text(user_data: dict) -> str:
-    chosen = selected_topics(user_data)
+def topics_text(state: dict) -> str:
+    chosen = selected_topics(state)
     text = "🎲 Pick one or more topics, then tap «▶️ Watch»."
     if chosen:
         text += "\n\nSelected: " + ", ".join(label for label, _ in chosen)
     return text
 
 
-def topics_keyboard(user_data: dict) -> InlineKeyboardMarkup:
-    sel = user_data.get("rnd_sel", set())
+def topics_keyboard(state: dict) -> InlineKeyboardMarkup:
     rows, row = [], []
     for i, (label, _) in enumerate(RANDOM_TOPICS):
-        mark = "✅ " if i in sel else ""
+        mark = "✅ " if i in state["sel"] else ""
         row.append(InlineKeyboardButton(mark + label, callback_data=f"rnd:t:{i}"))
         if len(row) == 3:
             rows.append(row)
@@ -71,14 +90,14 @@ def topics_keyboard(user_data: dict) -> InlineKeyboardMarkup:
     if row:
         rows.append(row)
     # Custom topics — tapping removes them from the list
-    for i, t in enumerate(user_data.get("rnd_custom", [])):
+    for i, t in enumerate(state["custom"]):
         rows.append([InlineKeyboardButton(f"✅ ✏️ {t}  ✖️", callback_data=f"rnd:rmc:{i}")])
     rows.append([
         InlineKeyboardButton("✏️ Custom topic", callback_data="rnd:custom"),
         InlineKeyboardButton("🎲 Random", callback_data="rnd:any"),
         InlineKeyboardButton("🧹 Clear", callback_data="rnd:clear"),
     ])
-    count = len(selected_topics(user_data))
+    count = len(selected_topics(state))
     rows.append([InlineKeyboardButton(f"▶️ Watch ({count})", callback_data="rnd:go")])
     return InlineKeyboardMarkup(rows)
 
@@ -91,7 +110,7 @@ def caption_for(gallery: dict, idx: int) -> str:
         lines.append(pin["title"][:200])
     if pin["link"]:
         lines.append(pin["link"])
-    return "\n".join(lines)
+    return "\n".join(lines)[:1024]
 
 
 def keyboard(idx: int, total: int, is_random: bool = False) -> InlineKeyboardMarkup:
@@ -128,6 +147,7 @@ async def fetch_topic(label: str, query: str, limit: int) -> list[dict]:
 
 async def do_search(
     chat_id: int,
+    user_id: int,
     context: ContextTypes.DEFAULT_TYPE,
     topics: list[tuple[str, str]],
     is_random: bool = False,
@@ -137,8 +157,13 @@ async def do_search(
     if not topics:
         await context.bot.send_message(chat_id, "Type a search query, for example: cats")
         return
-    label = ", ".join(l for l, _ in topics)
 
+    wait = seconds_until_allowed(user_id)
+    if wait:
+        await context.bot.send_message(chat_id, f"⏳ Too many searches. Try again in {wait} s.")
+        return
+
+    label = ", ".join(l for l, _ in topics)
     status = await context.bot.send_message(chat_id, f"Searching Pinterest for «{label[:200]}»… 🔎")
     per_topic = max(20, MAX_PINS // len(topics))
     results = await asyncio.gather(*(fetch_topic(l, q, per_topic) for l, q in topics))
@@ -159,9 +184,10 @@ async def do_search(
         for p in pins:
             p["topic"] = None  # single topic — shown as the gallery title
 
-    gallery = {"label": label, "pins": pins, "random": is_random}
+    gallery = {"label": label, "pins": pins, "random": is_random, "idx": 0}
+    msg = None
     # Send the first picture Telegram manages to load
-    for idx in range(len(pins)):
+    for idx in range(min(len(pins), MAX_IMAGE_TRIES)):
         try:
             msg = await context.bot.send_photo(
                 chat_id,
@@ -169,20 +195,26 @@ async def do_search(
                 caption=caption_for(gallery, idx),
                 reply_markup=keyboard(idx, len(pins), is_random),
             )
+            gallery["idx"] = idx
             break
         except BadRequest as e:
             log.warning("Skip image %s: %s", pins[idx]["image"], e)
-    else:
+
+    if msg is None:
         await status.edit_text("Couldn't load any pictures 😔")
         return
 
     await status.delete()
-    # Store the gallery by message id so buttons work independently for each search
-    context.chat_data.setdefault("galleries", {})[msg.message_id] = gallery
+    # Store the gallery by message id so buttons work independently for each search (and survive restarts)
+    storage.save_gallery(chat_id, msg.message_id, gallery)
 
 
 async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    context.user_data.pop("await_random_topic", None)
+    user_id = update.effective_user.id
+    state = storage.load_user(user_id)
+    if state["await_random"]:
+        state["await_random"] = False
+        storage.save_user(user_id, state)
     if not context.args:
         # Opens a reply field with a hint so the user can type the topic right away
         await update.message.reply_text(
@@ -191,72 +223,81 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
     q = " ".join(context.args)
-    await do_search(update.effective_chat.id, context, [(q, q)])
+    await do_search(update.effective_chat.id, user_id, context, [(q, q)])
 
 
-async def send_topics_menu(chat_id: int, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await context.bot.send_message(
-        chat_id, topics_text(context.user_data), reply_markup=topics_keyboard(context.user_data)
-    )
+async def send_topics_menu(chat_id: int, context: ContextTypes.DEFAULT_TYPE, state: dict) -> None:
+    await context.bot.send_message(chat_id, topics_text(state), reply_markup=topics_keyboard(state))
 
 
 async def random_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    context.user_data.pop("await_random_topic", None)
-    await send_topics_menu(update.effective_chat.id, context)
+    user_id = update.effective_user.id
+    state = storage.load_user(user_id)
+    if state["await_random"]:
+        state["await_random"] = False
+        storage.save_user(user_id, state)
+    await send_topics_menu(update.effective_chat.id, context, state)
 
 
 async def text_msg(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = update.message.text.strip()
     chat_id = update.effective_chat.id
+    user_id = update.effective_user.id
+    state = storage.load_user(user_id)
     # If "✏️ Custom topic" was tapped before — add this topic to the selection
-    if context.user_data.pop("await_random_topic", False):
-        custom = context.user_data.setdefault("rnd_custom", [])
-        if text and text not in custom:
-            custom.append(text[:40])
-        await send_topics_menu(chat_id, context)
+    if state["await_random"]:
+        state["await_random"] = False
+        topic = text[:40]
+        if topic and topic not in state["custom"]:
+            state["custom"].append(topic)
+        storage.save_user(user_id, state)
+        await send_topics_menu(chat_id, context, state)
         return
-    await do_search(chat_id, context, [(text, text)])
+    await do_search(chat_id, user_id, context, [(text, text)])
 
 
 async def on_random_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     parts = q.data.split(":")
     action = parts[1]
-    ud = context.user_data
     chat_id = q.message.chat.id
-    sel: set = ud.setdefault("rnd_sel", set())
-    custom: list = ud.setdefault("rnd_custom", [])
+    user_id = q.from_user.id
+    state = storage.load_user(user_id)
 
     async def refresh_menu() -> None:
         try:
-            await q.edit_message_text(topics_text(ud), reply_markup=topics_keyboard(ud))
+            await q.edit_message_text(topics_text(state), reply_markup=topics_keyboard(state))
         except BadRequest as e:
             if "not modified" not in str(e).lower():
                 raise
 
     if action == "t":
-        sel.symmetric_difference_update({int(parts[2])})
+        i = int(parts[2])
+        state["sel"] = [x for x in state["sel"] if x != i] if i in state["sel"] else state["sel"] + [i]
+        storage.save_user(user_id, state)
         await q.answer()
         await refresh_menu()
     elif action == "rmc":
         i = int(parts[2])
-        if i < len(custom):
-            custom.pop(i)
+        if i < len(state["custom"]):
+            state["custom"].pop(i)
+        storage.save_user(user_id, state)
         await q.answer()
         await refresh_menu()
     elif action == "clear":
-        sel.clear()
-        custom.clear()
+        state["sel"], state["custom"] = [], []
+        storage.save_user(user_id, state)
         await q.answer("Selection cleared")
         await refresh_menu()
     elif action == "any":
-        sel.clear()
-        sel.update(random.sample(range(len(RANDOM_TOPICS)), 3))
+        state["sel"] = random.sample(range(len(RANDOM_TOPICS)), 3)
+        storage.save_user(user_id, state)
         await q.answer("Picked 3 random topics 🎲")
         await refresh_menu()
     elif action == "custom":
+        state["await_random"] = True
+        storage.save_user(user_id, state)
         await q.answer()
-        ud["await_random_topic"] = True
         await context.bot.send_message(
             chat_id,
             "✏️ Type your own topic — it will be added to the selection:",
@@ -264,51 +305,56 @@ async def on_random_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
     elif action == "menu":
         await q.answer()
-        await send_topics_menu(chat_id, context)
+        await send_topics_menu(chat_id, context, state)
     elif action == "go":
-        topics = selected_topics(ud)
+        topics = selected_topics(state)
         if not topics:
             await q.answer("Pick at least one topic first 🙂", show_alert=True)
             return
         await q.answer()
-        await do_search(chat_id, context, topics, is_random=True)
+        await do_search(chat_id, user_id, context, topics, is_random=True)
     else:
         await q.answer("This button is outdated — open /random again", show_alert=True)
 
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    if q.data == "noop":
+    if q.data == "noop" or q.message is None:
         await q.answer()
         return
     if q.data.startswith("rnd:"):
         await on_random_button(update, context)
         return
 
-    gallery = context.chat_data.get("galleries", {}).get(q.message.message_id)
+    chat_id, message_id = q.message.chat.id, q.message.message_id
+    gallery = storage.load_gallery(chat_id, message_id)
     if not gallery:
         await q.answer("This gallery has expired — start a new search 🙂", show_alert=True)
         return
 
     total = len(gallery["pins"])
-    target = int(q.data.split(":")[1])
-    step = 1 if target == (gallery.get("idx", 0) + 1) % total else -1
+    target = int(q.data.split(":")[1]) % total
+    step = 1 if target == (gallery["idx"] + 1) % total else -1
     await q.answer()
 
     # If a picture won't load, skip it in the same direction
-    for _ in range(total):
+    for _ in range(min(total, MAX_IMAGE_TRIES)):
         try:
             await q.edit_message_media(
                 media=InputMediaPhoto(gallery["pins"][target]["image"], caption=caption_for(gallery, target)),
-                reply_markup=keyboard(target, total, gallery.get("random", False)),
+                reply_markup=keyboard(target, total, gallery["random"]),
             )
-            gallery["idx"] = target
+            storage.set_gallery_index(chat_id, message_id, target)
             return
         except BadRequest as e:
             if "not modified" in str(e).lower():
                 return
             log.warning("Skip image %s: %s", gallery["pins"][target]["image"], e)
             target = (target + step) % total
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    log.error("Error while handling an update", exc_info=context.error)
 
 
 async def setup_menu(app: Application) -> None:
@@ -328,13 +374,20 @@ def main() -> None:
     if not token:
         raise SystemExit("BOT_TOKEN not found. Create a .env file with the line BOT_TOKEN=your_token")
 
-    app = Application.builder().token(token).post_init(setup_menu).build()
+    app = (
+        Application.builder()
+        .token(token)
+        .concurrent_updates(True)  # handle many users at once instead of one by one
+        .post_init(setup_menu)
+        .build()
+    )
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(CommandHandler("search", search_cmd))
     app.add_handler(CommandHandler("random", random_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_msg))
-    log.info("Bot started")
+    app.add_error_handler(on_error)
+    log.info("Bot started (data: %s)", storage.DB_PATH)
     app.run_polling()
 
 
