@@ -1,3 +1,6 @@
 # Secrets — never publish
 .env
 __pycache__/
+.dev.vars
+node_modules/
+.wrangler/

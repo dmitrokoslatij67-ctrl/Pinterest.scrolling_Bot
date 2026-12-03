@@ -25,6 +25,9 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 
 > ⚠️ The `.env` file with your token is excluded from the repository (`.gitignore`). Never publish your token.
 
+## Running 24/7 on Cloudflare Workers (free, no credit card)
+See [cloudflare/README.md](cloudflare/README.md).
+
 ## Running 24/7 on FadeHost (free, no credit card)
 1. Sign up at https://laplace.fadehost.com/register with your email.
 2. Apps → Host something → Telegram bot → GitHub repo → this repository.
