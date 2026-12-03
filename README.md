@@ -24,3 +24,10 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
    ```
 
 > ⚠️ The `.env` file with your token is excluded from the repository (`.gitignore`). Never publish your token.
+
+## Running 24/7 on a server (Ubuntu, e.g. Oracle Cloud Always Free)
+```
+git clone https://github.com/dmitrokoslatij67-ctrl/Pinterest.scrolling_Bot.git
+bash Pinterest.scrolling_Bot/deploy/setup.sh
+```
+The script installs everything, asks for the token (hidden input) and starts the bot as a `systemd` service that restarts after crashes and reboots. Run it again to update to the latest code. Logs: `journalctl -u pinterest-bot -f`.
