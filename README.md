@@ -25,19 +25,9 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 
 > ⚠️ The `.env` file with your token is excluded from the repository (`.gitignore`). Never publish your token.
 
-## Running 24/7 on Cloudflare Workers (free, no credit card)
-See [cloudflare/README.md](cloudflare/README.md).
-
 ## Running 24/7 on FadeHost (free, no credit card)
 1. Sign up at https://laplace.fadehost.com/register with your email.
 2. Apps → Host something → Telegram bot → GitHub repo → this repository.
 3. Start file: `bot.py`.
 4. Environment variables: add `TELEGRAM_BOT_TOKEN` (or `BOT_TOKEN`) with your token.
 5. Start the app. Every push to `main` redeploys the bot.
-
-## Running 24/7 on a server (Ubuntu, e.g. Oracle Cloud Always Free)
-```
-git clone https://github.com/dmitrokoslatij67-ctrl/Pinterest.scrolling_Bot.git
-bash Pinterest.scrolling_Bot/deploy/setup.sh
-```
-The script installs everything, asks for the token (hidden input) and starts the bot as a `systemd` service that restarts after crashes and reboots. Run it again to update to the latest code. Logs: `journalctl -u pinterest-bot -f`.
