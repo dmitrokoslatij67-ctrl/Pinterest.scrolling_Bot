@@ -10,6 +10,9 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 - Ready for many users: updates are handled in parallel, Pinterest results are cached for 10 minutes,
   each user may run at most 5 searches per minute, and galleries are stored in SQLite (`bot.db`),
   so the ⬅️ / ➡️ buttons keep working after a restart.
+- Spam protection: too-fast messages and button taps are ignored, at most 4 Pinterest searches run at
+  once for the whole bot, /random allows up to 6 topics (5 custom), queries are cut to 100 characters,
+  and Telegram's "Too Many Requests" limits are handled automatically (wait and retry).
 
 ## Running
 1. Install Python 3.10+.
@@ -42,3 +45,4 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 | `BOT_TOKEN` / `TELEGRAM_BOT_TOKEN` | — | Token from @BotFather (required) |
 | `DATA_DIR` | bot folder | Where `bot.db` is stored |
 | `SEARCH_LIMIT` | `5` | Max searches per user per minute |
+| `PINTEREST_CONCURRENCY` | `4` | Max Pinterest searches running at the same time |

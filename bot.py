@@ -10,11 +10,14 @@ from dotenv import load_dotenv
 from telegram import BotCommand, ForceReply, MenuButtonCommands, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
 from telegram.error import BadRequest
 from telegram.ext import (
+    AIORateLimiter,
     Application,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -28,11 +31,19 @@ log = logging.getLogger("bot")
 
 MAX_PINS = 100
 MAX_IMAGE_TRIES = 6  # how many broken pictures in a row to skip before giving up
+MAX_QUERY_LEN = 100  # longer search texts are cut
+MAX_CUSTOM_TOPICS = 5  # custom topics per user in /random
+MAX_SELECTED_TOPICS = 6  # preset + custom topics in one «▶️ Watch»
 
 # Anti-spam: at most SEARCH_LIMIT searches per user within SEARCH_WINDOW seconds
 SEARCH_LIMIT = int(os.getenv("SEARCH_LIMIT", "5"))
 SEARCH_WINDOW = 60
 _search_times: dict[int, deque] = defaultdict(deque)
+
+# Anti-flood: ignore messages/button taps that come faster than this from the same user
+MIN_MESSAGE_INTERVAL = 1.0
+MIN_BUTTON_INTERVAL = 0.4
+_last_seen: dict[tuple[int, str], float] = {}
 
 
 # Topics for the "Random pictures" page: (button label, Pinterest query)
@@ -62,6 +73,34 @@ def seconds_until_allowed(user_id: int) -> int:
         return int(SEARCH_WINDOW - (now - times[0])) + 1
     times.append(now)
     return 0
+
+
+def _forget_idle_users(now: float) -> None:
+    """Keep the anti-spam dictionaries small when there are many users."""
+    for key in [k for k, t in _last_seen.items() if now - t > 60]:
+        del _last_seen[key]
+    for uid in [u for u, d in _search_times.items() if not d or now - d[-1] > SEARCH_WINDOW]:
+        del _search_times[uid]
+
+
+async def throttle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Runs before every handler: drops updates a user sends too fast (button mashing, command spam)."""
+    user = update.effective_user
+    if user is None:
+        return
+    kind = "button" if update.callback_query else "message"
+    now = time.monotonic()
+    if len(_last_seen) > 10_000:
+        _forget_idle_users(now)
+    last = _last_seen.get((user.id, kind))
+    _last_seen[(user.id, kind)] = now
+    if last is not None and now - last < (MIN_BUTTON_INTERVAL if kind == "button" else MIN_MESSAGE_INTERVAL):
+        if update.callback_query:
+            try:
+                await update.callback_query.answer()  # stop the loading spinner, do nothing else
+            except Exception:
+                pass
+        raise ApplicationHandlerStop
 
 
 def selected_topics(state: dict) -> list[tuple[str, str]]:
@@ -153,7 +192,8 @@ async def do_search(
     is_random: bool = False,
 ) -> None:
     """topics is a list of (label, query). Pictures from all topics are merged into one gallery."""
-    topics = [(label, query.strip()) for label, query in topics if query.strip()]
+    topics = [(label[:MAX_QUERY_LEN], query.strip()[:MAX_QUERY_LEN]) for label, query in topics if query.strip()]
+    topics = topics[:MAX_SELECTED_TOPICS]
     if not topics:
         await context.bot.send_message(chat_id, "Type a search query, for example: cats")
         return
@@ -248,7 +288,8 @@ async def text_msg(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if state["await_random"]:
         state["await_random"] = False
         topic = text[:40]
-        if topic and topic not in state["custom"]:
+        full = len(state["custom"]) >= MAX_CUSTOM_TOPICS or len(selected_topics(state)) >= MAX_SELECTED_TOPICS
+        if topic and topic not in state["custom"] and not full:
             state["custom"].append(topic)
         storage.save_user(user_id, state)
         await send_topics_menu(chat_id, context, state)
@@ -273,7 +314,13 @@ async def on_random_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     if action == "t":
         i = int(parts[2])
-        state["sel"] = [x for x in state["sel"] if x != i] if i in state["sel"] else state["sel"] + [i]
+        if i in state["sel"]:
+            state["sel"] = [x for x in state["sel"] if x != i]
+        elif len(selected_topics(state)) >= MAX_SELECTED_TOPICS:
+            await q.answer(f"You can pick up to {MAX_SELECTED_TOPICS} topics 🙂", show_alert=True)
+            return
+        elif 0 <= i < len(RANDOM_TOPICS):
+            state["sel"] = state["sel"] + [i]
         storage.save_user(user_id, state)
         await q.answer()
         await refresh_menu()
@@ -290,11 +337,19 @@ async def on_random_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await q.answer("Selection cleared")
         await refresh_menu()
     elif action == "any":
-        state["sel"] = random.sample(range(len(RANDOM_TOPICS)), 3)
+        n = max(0, min(3, MAX_SELECTED_TOPICS - len(state["custom"])))
+        state["sel"] = random.sample(range(len(RANDOM_TOPICS)), n)
         storage.save_user(user_id, state)
-        await q.answer("Picked 3 random topics 🎲")
+        await q.answer(f"Picked {n} random topic{'s' if n != 1 else ''} 🎲")
         await refresh_menu()
     elif action == "custom":
+        if len(state["custom"]) >= MAX_CUSTOM_TOPICS or len(selected_topics(state)) >= MAX_SELECTED_TOPICS:
+            await q.answer(
+                f"Limit reached: up to {MAX_CUSTOM_TOPICS} custom topics and {MAX_SELECTED_TOPICS} topics in total. "
+                "Remove one first.",
+                show_alert=True,
+            )
+            return
         state["await_random"] = True
         storage.save_user(user_id, state)
         await q.answer()
@@ -378,9 +433,11 @@ def main() -> None:
         Application.builder()
         .token(token)
         .concurrent_updates(True)  # handle many users at once instead of one by one
+        .rate_limiter(AIORateLimiter(max_retries=3))  # respect Telegram limits, wait and retry on "Too Many Requests"
         .post_init(setup_menu)
         .build()
     )
+    app.add_handler(TypeHandler(Update, throttle), group=-1)  # anti-flood check before everything else
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(CommandHandler("search", search_cmd))
     app.add_handler(CommandHandler("random", random_cmd))

@@ -1,6 +1,7 @@
 """Pinterest image search without the official API (via the public search endpoint)."""
 import asyncio
 import json
+import os
 import time
 
 import aiohttp
@@ -28,6 +29,9 @@ def _best_image(pin: dict) -> str | None:
 CACHE_TTL = 600  # seconds: identical searches within 10 minutes don't hit Pinterest again
 CACHE_MAX = 500  # max cached queries
 MAX_PAGES = 8
+# Whole bot: at most this many searches talk to Pinterest at the same time, the rest wait in a queue
+PINTEREST_CONCURRENCY = int(os.getenv("PINTEREST_CONCURRENCY", "4"))
+_pinterest_slots = asyncio.Semaphore(PINTEREST_CONCURRENCY)
 
 _cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
 _in_flight: dict[tuple[str, int], asyncio.Future] = {}
@@ -59,7 +63,8 @@ async def search_pins(query: str, limit: int = 50) -> list[dict]:
     fut = asyncio.get_running_loop().create_future()
     _in_flight[key] = fut
     try:
-        pins = await _fetch_pins(query, limit)
+        async with _pinterest_slots:
+            pins = await _fetch_pins(query, limit)
         if pins:  # don't cache failures
             if len(_cache) >= CACHE_MAX:
                 for old in sorted(_cache, key=lambda k: _cache[k][0])[: CACHE_MAX // 5]:
