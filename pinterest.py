@@ -1,0 +1,65 @@
+"""Пошук картинок на Pinterest без офіційного API (через публічний пошуковий ендпоінт)."""
+import json
+
+import aiohttp
+
+SEARCH_URL = "https://www.pinterest.com/resource/BaseSearchResource/get/"
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/javascript, */*; q=0.01",
+    "X-Requested-With": "XMLHttpRequest",
+    "X-Pinterest-PWS-Handler": "www/search/[scope].js",
+}
+
+
+def _best_image(pin: dict) -> str | None:
+    images = pin.get("images") or {}
+    for key in ("736x", "orig", "474x", "236x"):
+        if key in images and images[key].get("url"):
+            return images[key]["url"]
+    return None
+
+
+async def search_pins(query: str, limit: int = 50) -> list[dict]:
+    """Повертає список {'image': url, 'link': url_піна, 'title': str}."""
+    results: list[dict] = []
+    bookmark = None
+    async with aiohttp.ClientSession(headers=HEADERS) as session:
+        while len(results) < limit:
+            options = {"query": query, "scope": "pins", "rs": "typed"}
+            if bookmark:
+                options["bookmarks"] = [bookmark]
+            params = {
+                "source_url": f"/search/pins/?q={query}",
+                "data": json.dumps({"options": options, "context": {}}),
+            }
+            async with session.get(SEARCH_URL, params=params) as resp:
+                if resp.status != 200:
+                    break
+                data = await resp.json(content_type=None)
+
+            rr = data.get("resource_response", {})
+            items = (rr.get("data") or {}).get("results") or []
+            for pin in items:
+                img = _best_image(pin)
+                if not img:
+                    continue
+                results.append({
+                    "image": img,
+                    "link": f"https://www.pinterest.com/pin/{pin['id']}/" if str(pin.get("id", "")).isdigit() else None,
+                    "title": (pin.get("grid_title") or pin.get("title") or "").strip(),
+                })
+            bookmark = rr.get("bookmark")
+            if not items or not bookmark or bookmark == "-end-":
+                break
+
+    # прибрати дублікати
+    seen, unique = set(), []
+    for r in results:
+        if r["image"] not in seen:
+            seen.add(r["image"])
+            unique.append(r)
+    return unique[:limit]
