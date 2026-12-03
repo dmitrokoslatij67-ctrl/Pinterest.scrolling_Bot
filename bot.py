@@ -323,7 +323,8 @@ async def setup_menu(app: Application) -> None:
 
 
 def main() -> None:
-    token = os.getenv("BOT_TOKEN")
+    # BOT_TOKEN from .env, or TELEGRAM_BOT_TOKEN as set in hosting panels like FadeHost
+    token = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         raise SystemExit("BOT_TOKEN not found. Create a .env file with the line BOT_TOKEN=your_token")
 
