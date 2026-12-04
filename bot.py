@@ -7,7 +7,16 @@ import time
 from collections import defaultdict, deque
 
 from dotenv import load_dotenv
-from telegram import BotCommand, ForceReply, MenuButtonCommands, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update
+from telegram import (
+    BotCommand,
+    ForceReply,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    LabeledPrice,
+    MenuButtonCommands,
+    Update,
+)
 from telegram.error import BadRequest
 from telegram.ext import (
     AIORateLimiter,
@@ -17,6 +26,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    PreCheckoutQueryHandler,
     TypeHandler,
     filters,
 )
@@ -39,6 +49,11 @@ MAX_SELECTED_TOPICS = 6  # preset + custom topics in one «▶️ Watch»
 SEARCH_LIMIT = int(os.getenv("SEARCH_LIMIT", "5"))
 SEARCH_WINDOW = 60
 _search_times: dict[int, deque] = defaultdict(deque)
+
+# Donations in Telegram Stars (⭐)
+DONATE_AMOUNTS = [10, 50, 100, 500]
+DONATE_MAX = 10_000
+SUPPORT_CONTACT = os.getenv("SUPPORT_CONTACT", "")  # e.g. @your_username — shown by /paysupport
 
 # Anti-flood: ignore messages/button taps that come faster than this from the same user
 MIN_MESSAGE_INTERVAL = 1.0
@@ -88,6 +103,8 @@ async def throttle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if user is None:
         return
+    if update.pre_checkout_query or (update.message and update.message.successful_payment):
+        return  # never block payments
     kind = "button" if update.callback_query else "message"
     now = time.monotonic()
     if len(_last_seen) > 10_000:
@@ -380,6 +397,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if q.data.startswith("rnd:"):
         await on_random_button(update, context)
         return
+    if q.data.startswith("don:"):
+        await q.answer()
+        await send_donation_invoice(q.message.chat.id, int(q.data.split(":")[1]), context)
+        return
 
     chat_id, message_id = q.message.chat.id, q.message.message_id
     gallery = storage.load_gallery(chat_id, message_id)
@@ -408,6 +429,64 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             target = (target + step) % total
 
 
+async def donate_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/donate — pick an amount of Stars, or /donate 250 for any amount."""
+    if context.args:
+        try:
+            stars = int(context.args[0])
+        except ValueError:
+            stars = 0
+        if not 1 <= stars <= DONATE_MAX:
+            await update.message.reply_text(f"Enter a number of stars from 1 to {DONATE_MAX}, for example: /donate 250")
+            return
+        await send_donation_invoice(update.effective_chat.id, stars, context)
+        return
+    buttons = [InlineKeyboardButton(f"⭐ {n}", callback_data=f"don:{n}") for n in DONATE_AMOUNTS]
+    await update.message.reply_text(
+        "💛 Like the bot? You can support it with Telegram Stars.\n"
+        "Pick an amount below, or send /donate 250 for any other amount.",
+        reply_markup=InlineKeyboardMarkup([buttons]),
+    )
+
+
+async def send_donation_invoice(chat_id: int, stars: int, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await context.bot.send_invoice(
+        chat_id,
+        title="Support the bot",
+        description=f"Donation of {stars} ⭐ to support Pinterest Scrolling Bot. Thank you!",
+        payload=f"donate:{stars}",
+        currency="XTR",  # Telegram Stars; no payment provider needed
+        prices=[LabeledPrice("Donation", stars)],
+    )
+
+
+async def precheckout(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Telegram asks right before charging: confirm only our own donation invoices."""
+    q = update.pre_checkout_query
+    if q.currency == "XTR" and q.invoice_payload.startswith("donate:"):
+        await q.answer(ok=True)
+    else:
+        await q.answer(ok=False, error_message="This payment is no longer valid. Please use /donate again.")
+
+
+async def payment_done(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    pay = update.message.successful_payment
+    user = update.effective_user
+    storage.save_donation(pay.telegram_payment_charge_id, user.id, user.username, pay.total_amount)
+    log.info("Donation: %s ⭐ from user %s", pay.total_amount, user.id)
+    await update.message.reply_text(f"💛 Thank you for {pay.total_amount} ⭐! Your support keeps the bot running.")
+
+
+async def paysupport_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Telegram requires bots that accept Stars to answer /paysupport."""
+    text = "💬 Payment support: donations are voluntary and give no paid features."
+    if SUPPORT_CONTACT:
+        text += f"\nIf something went wrong with a payment, write to {SUPPORT_CONTACT} with the date and amount."
+    else:
+        text += "\nIf something went wrong with a payment, contact the bot owner with the date and amount."
+    await update.message.reply_text(text)
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.error("Error while handling an update", exc_info=context.error)
 
@@ -418,6 +497,7 @@ async def setup_menu(app: Application) -> None:
         BotCommand("start", "Start / how to use"),
         BotCommand("search", "Search pictures on Pinterest"),
         BotCommand("random", "Random pictures by topic"),
+        BotCommand("donate", "Support the bot with Stars ⭐"),
         BotCommand("help", "Help"),
     ])
     await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
@@ -441,6 +521,10 @@ def main() -> None:
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(CommandHandler("search", search_cmd))
     app.add_handler(CommandHandler("random", random_cmd))
+    app.add_handler(CommandHandler("donate", donate_cmd))
+    app.add_handler(CommandHandler("paysupport", paysupport_cmd))
+    app.add_handler(PreCheckoutQueryHandler(precheckout))
+    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, payment_done))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_msg))
     app.add_error_handler(on_error)

@@ -7,6 +7,7 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 - **/random** — random pictures: pick one or more topics (or add your own) and tap «▶️ Watch».
 - Browse pictures with ⬅️ Back / Next ➡️ buttons inside a single message.
 - Command menu to the left of the input field.
+- **/donate** — users can support the bot with Telegram Stars ⭐ (10 / 50 / 100 / 500, or `/donate 250`). `/paysupport` answers payment questions.
 - Ready for many users: updates are handled in parallel, Pinterest results are cached for 10 minutes,
   each user may run at most 5 searches per minute, and galleries are stored in SQLite (`bot.db`),
   so the ⬅️ / ➡️ buttons keep working after a restart.
@@ -46,3 +47,4 @@ A Telegram bot that searches Pinterest for pictures and lets you browse them wit
 | `DATA_DIR` | bot folder | Where `bot.db` is stored |
 | `SEARCH_LIMIT` | `5` | Max searches per user per minute |
 | `PINTEREST_CONCURRENCY` | `4` | Max Pinterest searches running at the same time |
+| `SUPPORT_CONTACT` | — | Who to contact about payments, shown by /paysupport (e.g. `@your_username`) |

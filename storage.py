@@ -41,6 +41,13 @@ def _db() -> sqlite3.Connection:
                 custom       TEXT    NOT NULL DEFAULT '[]',
                 await_random INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS donations (
+                charge_id  TEXT    PRIMARY KEY,  -- Telegram payment charge id (needed for refunds)
+                user_id    INTEGER NOT NULL,
+                username   TEXT,
+                stars      INTEGER NOT NULL,
+                created_at REAL    NOT NULL
+            );
             """
         )
     return _conn
@@ -78,6 +85,18 @@ def set_gallery_index(chat_id: int, message_id: int, idx: int) -> None:
     with _lock:
         db = _db()
         db.execute("UPDATE galleries SET idx = ? WHERE chat_id = ? AND message_id = ?", (idx, chat_id, message_id))
+        db.commit()
+
+
+# ---------------------------------------------------------------- donations
+
+def save_donation(charge_id: str, user_id: int, username: str | None, stars: int) -> None:
+    with _lock:
+        db = _db()
+        db.execute(
+            "INSERT OR IGNORE INTO donations VALUES (?, ?, ?, ?, ?)",
+            (charge_id, user_id, username, stars, time.time()),
+        )
         db.commit()
 
 
